@@ -1,0 +1,44 @@
+# Segredos — NUNCA commitar arquivos de ambiente
+.env
+.env.local
+.env.*.local
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Env do stack Supabase local (chaves de demo do CLI, mas ficam fora do git
+# pela mesma regra dos outros .env)
+**/.env.supabase-local
+**/.env.supabase-local.local
+
+# Dependências e builds
+node_modules/
+dist/
+build/
+
+# IDEs e SO
+.vscode/
+.idea/
+*.log
+.DS_Store
+
+# Artefatos do Playwright MCP (snapshots de teste, não fazem parte do projeto)
+.playwright-mcp/
+
+# Relatório de cobertura (gerado pelo `test:coverage`; o CI sobe como artifact)
+coverage/
+
+# Exports com dado pessoal (CPF, banco, saúde) — nunca versionar
+backend/scripts/*.json
+
+# Laudos e documentos em PDF — nunca versionar. Perfil comportamental é dado
+# sensível do art. 11 (docs/ARCHITECTURE.md §8), e basta arrastar um relatório
+# do Sólides para dentro da pasta do projeto para ele virar histórico do git.
+# A fixture da suíte é sintética justamente para não precisar de nenhum PDF.
+*.pdf
+!frontend/public/**/*.pdf
+frontend/package-lock.json
+package-lock.json
+frontend/package-lock.json
+
+.claude/worktrees/

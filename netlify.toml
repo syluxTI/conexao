@@ -1,0 +1,26 @@
+# Configuração de build da Netlify para o frontend do portal Conexão BRL.
+# O backend não fica aqui — é a Edge Function `api` no Supabase.
+#
+# base    = pasta onde os comandos rodam (npm install + build).
+# command = build do Vite (script "build" = `vite build`; o `tsc -b` é passo
+#           separado, roda no CI — ver .github/workflows/ci.yml).
+# publish = pasta pronta pra servir, RELATIVA AO base (base=frontend + dist = frontend/dist).
+# NODE_VERSION fixa o Node em 22 (o Vite exige Node novo; o padrão da Netlify
+#   costuma ser antigo demais e quebraria o build).
+#
+# As variáveis VITE_* (URL do Supabase, anon key, VITE_API_URL) são definidas
+# no painel da Netlify (Site settings → Environment variables), NÃO aqui —
+# este arquivo vai pro git e não pode conter chaves.
+
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# O redirect do domínio da Netlify NÃO fica aqui: ele vive em
+# `frontend/public/_redirects`, obrigatoriamente ANTES do `/*` do SPA fallback.
+# A Netlify processa o `_redirects` primeiro, e aquele `/*` casa tudo — regra de
+# domínio posta neste arquivo é lida e nunca alcançada.

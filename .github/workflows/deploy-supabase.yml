@@ -1,0 +1,300 @@
+name: Deploy Supabase (migrations + edge functions)
+
+# Mantém o Supabase de produção em sincronia com a main. A cada merge:
+#   1. aplica as migrations pendentes de supabase/migrations/;
+#   2. só então faz deploy das Edge Functions.
+#
+# A ORDEM É O PONTO PRINCIPAL deste arquivo, não a conveniência. O backend
+# grava a ficha por upsert com a lista de colunas do código; se a função nova
+# subir antes da coluna existir, o Postgres recusa e TODO save de ficha quebra.
+# Por isso `edge-functions` depende de `migrations` — se a migration falhar, a
+# função simplesmente não sobe, e produção continua consistente (código antigo
+# + banco antigo) em vez de ficar meio atualizada.
+#
+# O frontend NÃO está aqui: ele é publicado pela própria integração git da
+# Netlify (ver netlify.toml), que roda em paralelo a este workflow.
+#
+# ONDE RODA: no runner do GitHub, a menos que a variável do repositório
+# `RUNS_ON` diga outra coisa (Settings → Secrets and variables → Actions →
+# Variables). `RUNS_ON=self-hosted` manda os jobs para o runner próprio — a
+# máquina onde se rodou `scripts/instalar-runner.sh` —, que não gasta minuto do
+# Actions. Apagar a variável volta tudo para o GitHub. E se nem assim der:
+# `npm run deploy:supabase` faz este mesmo deploy do terminal.
+#
+# Secrets necessários no repositório (Settings → Secrets and variables → Actions):
+#   SUPABASE_ACCESS_TOKEN — Personal Access Token (sbp_…), criado em
+#                           supabase.com/dashboard/account/tokens
+#   SUPABASE_DB_PASSWORD  — senha do Postgres, em Project Settings → Database
+
+on:
+  push:
+    branches: [main]
+  # Permite rodar à mão pelo Actions quando for preciso ressincronizar.
+  workflow_dispatch:
+
+# Dois merges seguidos não podem aplicar migration em paralelo: a segunda
+# execução espera a primeira terminar em vez de disputar o mesmo banco.
+concurrency:
+  group: deploy-supabase-prod
+  cancel-in-progress: false
+
+env:
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+  SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+  SUPABASE_PROJECT_REF: kjcxoyipmxcnigrduirc
+  # Origens que a Edge Function aceita no CORS. NÃO é segredo — é uma lista de
+  # domínios públicos, e fica aqui justamente para ser versionada: configurada
+  # só à mão pelo dashboard, ela diverge sem deixar rastro e o sintoma é mudo
+  # (ver o comentário do passo "Sincronizar CORS_ORIGIN").
+  #
+  # SÃO DOIS DOMÍNIOS DE PRODUÇÃO, e os dois precisam estar aqui:
+  #   conexaorh.brleducacao.com.br — o domínio da BRL;
+  #   conexaobrl.netlify.app       — o domínio padrão da Netlify, que continua
+  #                                  no ar e é por onde algumas pessoas entram.
+  # Faltando o segundo, o portal CARREGA normalmente por ele (o Netlify serve o
+  # site) e só quebra na primeira chamada à API — foi assim que apareceu, na
+  # tela de criar a senha do primeiro acesso.
+  CORS_ORIGIN: https://conexaorh.brleducacao.com.br,https://conexaobrl.netlify.app,http://localhost:5173
+  # A raiz dos links que o portal manda por e-mail (0123). Fica versionada ao
+  # lado do CORS_ORIGIN e pelo mesmo motivo — e aqui é só UM domínio, porque um
+  # link não pode apontar para dois lugares. O da BRL, não o da Netlify: é o que
+  # a pessoa reconhece ao receber um e-mail com senha.
+  APP_URL: https://conexaorh.brleducacao.com.br
+
+jobs:
+  migrations:
+    name: Aplicar migrations pendentes
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          # VERSÃO FIXA, não `latest`. O CLI 2.112.0 quebra no `link` lendo as
+          # chaves da API: valida o `inserted_at` com uma expressão que exige
+          # terminar em Z, e a API devolve outro formato — o job morre antes de
+          # qualquer coisa acontecer, com `LegacyLinkApiKeysNetworkError`.
+          # Reproduzido lado a lado: 2.109.1 linka, 2.112.0 falha.
+          version: 2.109.1
+
+      # `link` não é interativo aqui porque SUPABASE_DB_PASSWORD está no env.
+      - name: Linkar ao projeto
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF"
+
+      # ANTES do db push, de propósito: a migration 0040 grava o caminho da
+      # bandeira de cada squad, e o caminho só deve existir depois do arquivo.
+      #
+      # SQL não sobe arquivo para o Storage — por isso as imagens vêm no
+      # repositório e o envio acontece aqui. `--experimental` é exigência do
+      # próprio CLI para os comandos de storage; se um dia ele mudar de nome, o
+      # passo falha alto e o RH ainda pode anexar a bandeira pela tela, que é o
+      # caminho normal do produto.
+      #
+      # ⚠️ DUAS ARMADILHAS DO CLI, as duas testadas no stack local:
+      #
+      #   1. `cp` NÃO sobrescreve: com o objeto já lá, devolve 409
+      #      (KeyAlreadyExists) e o passo falha. Como este job é pré-requisito
+      #      do de funções, isso derrubaria o deploy inteiro no SEGUNDO merge —
+      #      verde na primeira vez, vermelho para sempre depois.
+      #   2. `storage rm` (experimental) responde `{"deleted":[]}` e NÃO apaga,
+      #      nem com `-r`. Então não dá para "limpar antes de subir".
+      #
+      # Daí o `|| true`: este passo SEMEIA a bandeira que ainda não existe e
+      # ignora as que já estão lá. Trocar uma bandeira depois é pela tela
+      # (Cultura → Squads → Editar → Anexar imagem), que passa pelo backend e
+      # valida tipo, tamanho e permissão. É a mesma regra das migrations de
+      # conteúdo: semear uma vez, e o que tem dono humano se muda pelo produto.
+      - name: Semear as bandeiras das squads
+        run: |
+          for arquivo in docs/squads/*.jpg; do
+            [ -e "$arquivo" ] || continue
+            nome=$(basename "$arquivo")
+            if supabase storage cp "$arquivo" "ss:///documentos/squads/$nome" \
+                 --linked --experimental 2>&1; then
+              echo "→ $nome enviada"
+            else
+              echo "→ $nome já estava no bucket, mantida"
+            fi
+          done
+
+      # Fica no log do Actions: dá para auditar depois o que foi aplicado.
+      - name: Listar o que está pendente
+        run: supabase migration list --linked
+
+      # `--include-all` é obrigatório aqui, não é atalho.
+      #
+      # Sem ele, o CLI RECUSA aplicar qualquer migration com número MENOR que a
+      # última já aplicada no remoto — e aborta o push inteiro, levando junto as
+      # que vêm depois.
+      #
+      # Isso acontece sozinho com PRs em paralelo: a 0039 nasceu na branch da
+      # #34, mas as 0040/0041 (squads) foram mergeadas ANTES dela. Quando a #34
+      # entrou, a 0039 virou "fora de ordem" e o deploy quebrou — silenciosamente
+      # para quem olhava o portal, porque o job das Edge Functions depende deste
+      # e passou a ser PULADO. Ficou assim de 03/08 13:00 até aqui: quatro PRs
+      # mergeadas, nenhuma no ar.
+      #
+      # Aplicar fora de ordem é seguro NESTE repositório porque toda migration é
+      # numerada e idempotente (o próprio cabeçalho delas diz "pode rodar de
+      # novo"), e nenhuma depende de outra ter rodado antes.
+      - name: supabase db push
+        run: supabase db push --linked --include-all
+
+  edge-functions:
+    name: Deploy das Edge Functions
+    needs: migrations
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          # VERSÃO FIXA, não `latest`. O CLI 2.112.0 quebra no `link` lendo as
+          # chaves da API: valida o `inserted_at` com uma expressão que exige
+          # terminar em Z, e a API devolve outro formato — o job morre antes de
+          # qualquer coisa acontecer, com `LegacyLinkApiKeysNetworkError`.
+          # Reproduzido lado a lado: 2.109.1 linka, 2.112.0 falha.
+          version: 2.109.1
+
+      # SOBE TODAS AS FUNÇÕES, sempre. Não é desperdício — é o conserto de um
+      # modo de falha que já mordeu duas vezes.
+      #
+      # Antes, o passo publicava só o que tivesse mudado NO INTERVALO deste
+      # push. O problema é que esse intervalo não sabe o que está publicado: se
+      # um deploy falha (ou se a PR seguinte é só de frontend), a mudança perde
+      # a janela dela e NUNCA MAIS entra em intervalo nenhum. O job segue verde,
+      # e a função em produção fica velha em silêncio.
+      #
+      # Foi o que aconteceu em 03/08/2026: a #42 (rotas da foto de perfil) teve
+      # o deploy quebrado pelas migrations; a #44 consertou, a #45 e a #46
+      # passaram verdes — e nenhuma delas tocava em `supabase/functions/`, então
+      # a função continuou sem as rotas. O sintoma foi um "Rota não encontrada"
+      # na tela, horas depois, sem nada vermelho em lugar nenhum.
+      #
+      # Existe UMA função neste projeto (`api`). O custo de subir todas é alguns
+      # segundos; o custo de errar é produção dessincronizada sem aviso.
+      - name: Listar as funções
+        id: changed
+        run: |
+          # `_shared` não é função: é código importado pelas outras.
+          lista=$(find supabase/functions -mindepth 1 -maxdepth 1 -type d \
+            ! -name '_shared' -printf '%f\n' | sort)
+          echo "Funções a publicar:"
+          echo "${lista:-<nenhuma>}"
+          {
+            echo "list<<__EOF__"
+            echo "$lista"
+            echo "__EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+      # ANTES do deploy, e sempre — inclusive quando nenhuma função mudou.
+      #
+      # Por que existe: em 31/07/2026 a produção estava com CORS_ORIGIN valendo
+      # só `http://localhost:5173`. O navegador então NÃO recebia
+      # `access-control-allow-origin` no preflight vindo de
+      # conexaorh.brleducacao.com.br e barrava a chamada antes de ela sair — as
+      # 75 chamadas de API do portal, em 20 módulos, falhavam.
+      #
+      # Passou meses despercebido porque o portal lê quase tudo direto do
+      # Supabase com a anon key (escopado por RLS), e só ESCREVE pela API: a
+      # tela enche de dado normalmente e o erro só aparece na hora de salvar.
+      # Foi a aba Avaliação 360, que reporta falha de comunicação em vez de
+      # exibir vazio, que finalmente tornou o problema visível.
+      #
+      # localhost fica na lista de propósito: `npm run dev` roda contra o
+      # Supabase HOSPEDADO. CORS não é a fronteira de autenticação — toda rota
+      # continua exigindo JWT válido — então liberar a origem de
+      # desenvolvimento não afrouxa a proteção do dado.
+      - name: Sincronizar CORS_ORIGIN
+        run: supabase secrets set "CORS_ORIGIN=$CORS_ORIGIN" --project-ref "$SUPABASE_PROJECT_REF"
+
+      # O ENVIO DE E-MAIL (0123). Mesma lógica do passo acima — segredo
+      # configurado só pelo dashboard diverge sem deixar rastro — com uma
+      # diferença: a chave do Resend É segredo, então vem de `secrets` e não
+      # pode ser versionada aqui.
+      #
+      # O `if` não é zelo: `supabase secrets set RESEND_API_KEY=` com valor
+      # VAZIO sobrescreveria uma chave posta à mão no dashboard, e o sintoma
+      # seria mudo — o desligamento continua funcionando e o e-mail simplesmente
+      # para de sair (`skipped`/`no_resend_key`), coisa que ninguém olha.
+      #
+      # Sem o segredo no repositório, este passo não faz nada e o portal segue
+      # sem mandar e-mail: o RH copia link, login e senha da tela do
+      # desligamento, como fazia antes da 0123.
+      - name: Sincronizar os segredos do e-mail
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          if [ -n "$RESEND_API_KEY" ]; then
+            supabase secrets set "RESEND_API_KEY=$RESEND_API_KEY" --project-ref "$SUPABASE_PROJECT_REF"
+          else
+            echo "RESEND_API_KEY não configurada no repositório — o portal não vai mandar e-mail."
+          fi
+          supabase secrets set "APP_URL=$APP_URL" --project-ref "$SUPABASE_PROJECT_REF"
+
+      - name: Deploy de cada função
+        if: steps.changed.outputs.list != ''
+        run: |
+          while IFS= read -r fn; do
+            [ -z "$fn" ] && continue
+            echo "::group::Deploy de $fn"
+            supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF"
+            echo "::endgroup::"
+          done <<< "${{ steps.changed.outputs.list }}"
+
+  # Deploy que falha precisa GRITAR. Sem isto, o único aviso é o ícone vermelho
+  # no Actions — que ninguém abre quando não está esperando problema.
+  #
+  # Em 03/08/2026 o deploy ficou quebrado por mais de duas horas e quatro merges
+  # antes de alguém perceber, e quem percebeu foi o usuário esbarrando num "Rota
+  # não encontrada" na tela. O portal continua no ar servindo a versão antiga, o
+  # que torna a falha silenciosa por natureza: nada cai, só para de atualizar.
+  #
+  # Uma Issue, e não e-mail nem webhook: aparece na página do repositório, não
+  # depende de secret nenhum e sobrevive a quem não lê notificação.
+  aviso-de-falha:
+    name: Avisar que o deploy falhou
+    needs: [migrations, edge-functions]
+    if: failure()
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    permissions:
+      issues: write
+    steps:
+      - name: Abrir ou atualizar a issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Este job não faz checkout — sem --repo o gh procura um .git que não
+          # existe e morre com "fatal: not a git repository". Foi por isso que o
+          # deploy falhou dias seguidos sem abrir issue nenhuma.
+          GH_REPO: ${{ github.repository }}
+          TITULO: Deploy do Supabase falhou
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          corpo=$(cat <<EOF
+          O deploy de produção falhou em \`${{ github.sha }}\`.
+
+          - Execução: $RUN_URL
+          - Commit: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+
+          **O que isso significa:** o portal continua no ar, mas servindo a
+          versão ANTERIOR. Migrations podem não ter sido aplicadas e, se o job
+          das migrations falhou, o das Edge Functions nem chegou a rodar — as
+          duas coisas ficam para trás juntas.
+
+          **Depois de corrigir:** rode o workflow à mão (Actions → "Deploy
+          Supabase" → Run workflow). Um merge novo não basta por si só quando a
+          falha deixou algo para trás.
+          EOF
+          )
+
+          # Uma issue por vez: reincidência vira comentário, para não encher o
+          # repositório de issues idênticas enquanto a causa não foi resolvida.
+          aberta=$(gh issue list --repo "$GH_REPO" --state open --search "in:title $TITULO" \
+            --json number,title -q "[.[] | select(.title == \"$TITULO\")][0].number")
+
+          if [ -n "$aberta" ] && [ "$aberta" != "null" ]; then
+            echo "Issue #$aberta já está aberta — comentando nela."
+            gh issue comment "$aberta" --repo "$GH_REPO" --body "$corpo"
+          else
+            gh issue create --repo "$GH_REPO" --title "$TITULO" --body "$corpo"
+          fi

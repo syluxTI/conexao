@@ -1,0 +1,20 @@
+# ORDEM IMPORTA: a primeira regra que casar vence, e o `/*` lá embaixo casa
+# TUDO. Qualquer regra colocada depois dele é código morto.
+
+# ── Um domínio só ────────────────────────────────────────────────────────────
+# O subdomínio `*.netlify.app` não pode ser removido (a Netlify sempre mantém um
+# por site), então quem chega por ele é mandado para o domínio da BRL.
+#
+# ESTA REGRA PRECISA MORAR AQUI, e não no netlify.toml: a Netlify processa o
+# `_redirects` ANTES do toml, e o `/* /index.html 200` abaixo atendia todo
+# request com 200 — a regra do toml existia, era lida ("2 redirect rules
+# processed" no deploy) e nunca chegava a ser avaliada.
+#
+# O `!` é o força: sem ele o arquivo estático existente vence o redirect.
+https://conexaobrl.netlify.app/*  https://conexaorh.brleducacao.com.br/:splat  301!
+
+# ── SPA fallback ─────────────────────────────────────────────────────────────
+# Toda rota do lado do cliente (React Router) cai no index.html. Sem isto,
+# recarregar ou abrir direto uma rota interna (ex.: /people) dá 404 no Netlify.
+# O Vite copia este arquivo de public/ para dist/ no build.
+/*    /index.html   200

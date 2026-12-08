@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- favicon.png é QUADRADO (512x512) de propósito. A arte da marca é retrato
+         (420x699), e o browser encaixa favicon em caixa quadrada — apontar para
+         ela direto achatava o ícone na aba. Aqui a marca vem centralizada com
+         preenchimento transparente nas laterais, preservando a proporção.
+         Gerado a partir de src/assets/logo_icon.png; ver README. -->
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Conexão RH · BRL Educação</title>
+    <!-- O TEMA ANTES DE TUDO: este script é síncrono e roda antes do primeiro
+         pixel, de propósito. Esperar o React para escrever `data-tema` faria a
+         página nascer branca e piscar para o escuro a cada carregamento — o
+         "flash of wrong theme". Fica inline (e não num módulo) porque qualquer
+         `import` aqui viraria defer, e defer é depois da pintura.
+         A lógica de verdade mora em src/shared/lib/tema.ts; aqui só se lê a
+         mesma chave. -->
+    <script>
+      try {
+        var t = localStorage.getItem('brl:tema') === 'escuro' ? 'escuro' : 'claro'
+        document.documentElement.dataset.tema = t
+        document.documentElement.style.colorScheme = t === 'escuro' ? 'dark' : 'light'
+      } catch (e) {
+        document.documentElement.dataset.tema = 'claro'
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

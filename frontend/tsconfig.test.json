@@ -1,0 +1,12 @@
+{
+  // O tipo dos TESTES — fora do build (ver o `exclude` do tsconfig.app.json).
+  // Roda com `npm run typecheck:testes`, no CI, com o repositório inteiro: dois
+  // testes importam código de backend/src.
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "erasableSyntaxOnly": false
+  },
+  "include": ["src"],
+  "exclude": []
+}

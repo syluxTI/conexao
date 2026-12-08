@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "hono": "npm:hono@^4",
+    "hono/cors": "npm:hono@^4/cors",
+    "hono/utils/http-status": "npm:hono@^4/utils/http-status",
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@^2",
+    "unpdf": "npm:unpdf@^1",
+    "@e965/xlsx": "npm:@e965/xlsx@^0.20.3"
+  }
+}

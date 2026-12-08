@@ -1,0 +1,107 @@
+name: CI
+
+# Verifica todo PR para a main antes do merge, e a própria main depois dele.
+#
+# ⚠️ Este check ainda NÃO bloqueia o merge: exigir status verde depende de branch
+# protection, que o GitHub só libera em repositório privado no plano Pro. Por
+# enquanto ele mostra o X vermelho e o merge fica na disciplina de olhar. No dia
+# que o plano mudar, é só marcar "Require status checks to pass" apontando para
+# o job `verificar` — nada aqui precisa mudar.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# PR atualizado cancela a execução anterior: o resultado dela já não vale.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    name: Lint, testes e build
+    # O runner do GitHub, ou o próprio quando a variável `RUNS_ON` do repositório
+    # disser `self-hosted` (ver o cabeçalho do deploy-supabase.yml).
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22' # mesmo do netlify.toml e do README
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+            backend/package-lock.json
+
+      # Não há npm workspaces aqui: a raiz orquestra com `npm --prefix`, então
+      # `npm ci` na raiz instala só o concurrently e o CLI do Supabase — não
+      # desce para frontend/ nem backend/. São três invocações mesmo.
+      - name: Instalar dependências
+        run: |
+          npm ci
+          npm ci --prefix frontend
+          npm ci --prefix backend
+
+      # Antes de qualquer coisa cara: o CLI do Supabase identifica migration pelo
+      # NÚMERO, não pelo nome do arquivo. Dois arquivos com o mesmo prefixo e
+      # uma delas nunca aplica — e o `db push` ainda morre com chave duplicada,
+      # travando todas as seguintes. Aconteceu com 0046 e 0050 ao mesmo tempo:
+      # três migrations ficaram fora da produção sem ninguém perceber, porque o
+      # CI passava (ele não olhava para isso) e o aviso de falha estava quebrado.
+      # É a checagem mais barata do arquivo e a que teria evitado o incidente.
+      - name: Migrations sem número repetido
+        run: |
+          repetidos=$(ls supabase/migrations/*.sql \
+            | xargs -n1 basename \
+            | cut -d_ -f1 \
+            | sort | uniq -d)
+          if [ -n "$repetidos" ]; then
+            echo "::error::Há migrations com o mesmo número: $(echo $repetidos | tr '\n' ' ')"
+            echo
+            echo "O CLI aplica por número. Com duas no mesmo, uma nunca entra e as"
+            echo "seguintes travam. Renumere a mais nova para o próximo livre."
+            echo
+            for n in $repetidos; do ls supabase/migrations/${n}_*.sql; done
+            exit 1
+          fi
+          echo "ok: $(ls supabase/migrations/*.sql | wc -l) migrations, nenhum número repetido"
+
+      - name: Lint do frontend
+        run: npm --prefix frontend run lint
+
+      - name: Testes + cobertura
+        run: npm --prefix frontend run test:coverage
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true # cota de artifact estourada não derruba o CI
+        with:
+          name: cobertura-frontend
+          path: frontend/coverage/
+          retention-days: 7
+
+      # O `tsc -b` é um passo próprio, fora do `build`: é aqui que erro de tipo
+      # nos testes aparece, e os testes importam o backend por caminho relativo
+      # (`../../../../../backend/...`). Amarrado ao `build`, ele quebrava o
+      # deploy do frontend, que copia só `frontend/` e não tem `backend/` para
+      # resolver esses imports. O CI clona o monorepo inteiro — aqui resolve.
+      - name: Typecheck do frontend
+        run: npm --prefix frontend run typecheck
+
+      - name: Build do frontend
+        run: npm --prefix frontend run build
+
+      # O build confere só o código do app: os testes ficam fora do `tsc` dele,
+      # porque o Railway builda o frontend sozinho e há teste que importa
+      # backend/src. O tipo dos testes é conferido aqui, com o repositório inteiro.
+      - name: Typecheck dos testes
+        run: npm --prefix frontend run typecheck:testes
+
+      # O backend não tem lint, mas tem `strict: true` — o único do repo. Rodar
+      # o tsc dele é a checagem mais forte que existe aqui, e sai de graça.
+      - name: Typecheck do backend
+        run: npm --prefix backend run build

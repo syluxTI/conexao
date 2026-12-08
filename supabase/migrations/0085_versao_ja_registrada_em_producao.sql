@@ -1,0 +1,31 @@
+-- ============================================================================
+-- 0085_versao_ja_registrada_em_producao.sql — este arquivo NÃO FAZ NADA, e
+-- precisa existir. Não apague nem renumere.
+--
+-- O QUE ACONTECEU:
+--   Em 24/09/2026 duas migrations nasceram com o número 0085 (a das destaques e
+--   a da Avaliação 360). Produção registrou a versão 0085 com o SQL das
+--   destaques. Depois, para desfazer a colisão, as duas foram renumeradas:
+--     25/09 — 0085_destaques_escopo_do_setor → 0087 (hoje 0088);
+--     28/09 — 0085_a360_avaliacao_do_time    → 0087.
+--   Com isso o repositório ficou SEM nenhum arquivo 0085, e o `supabase db push`
+--   do deploy passou a abortar com "Remote migration versions not found in
+--   local migrations directory" — o CLI casa a versão pelo NÚMERO, e produção
+--   tem a 0085. As PRs #180 a #183 ficaram fora do ar: nenhuma migration nova
+--   e nenhuma Edge Function subiu, enquanto o frontend (Netlify) subia.
+--
+-- POR QUE UM ARQUIVO VAZIO, E NÃO O SQL ORIGINAL:
+--   Produção já rodou a 0085 e não a executa de novo — o `db push` só aplica
+--   versão que o remoto ainda não tem. O SQL das destaques continua vivo na
+--   0088 (idempotente). Repeti-lo aqui só faria o `supabase db reset` local
+--   rodá-lo duas vezes. O que este arquivo carrega é o NÚMERO.
+--
+-- A regra está provada em `frontend/src/test/migracoes-numeradas.test.ts`
+-- ("toda versão já registrada em produção continua tendo arquivo").
+-- ============================================================================
+
+select 1;
+
+-- ============================================================================
+-- FIM 0085.
+-- ============================================================================

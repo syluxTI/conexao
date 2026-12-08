@@ -1,0 +1,16 @@
+# Supabase
+.branches
+.temp
+
+# dotenvx
+.env.keys
+.env.local
+.env.*.local
+
+# Espelho da produção — dump com dado real de RH (denúncia anônima, NR-1,
+# CPF/RG/banco, plano de saúde). O config.toml semeia de ./seed.sql, então sem
+# esta regra um `db dump --data-only -f supabase/seed.sql` mandaria a base
+# inteira pro histórico do git. Nunca versionar.
+seed.sql
+espelho-prod/
+*.dump

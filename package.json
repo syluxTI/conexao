@@ -1,0 +1,30 @@
+{
+  "name": "conexao-brl",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Conexão RH — portal interno de RH da BRL Educação (monorepo: frontend + backend)",
+  "scripts": {
+    "dev": "concurrently -n frontend,backend -c cyan,magenta \"npm --prefix frontend run dev\" \"npm --prefix backend run dev\"",
+    "dev:local": "concurrently -n frontend,backend -c cyan,magenta \"npm --prefix frontend run dev:local\" \"npm --prefix backend run dev:local\"",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:reset": "supabase db reset",
+    "db:status": "supabase status",
+    "db:seed": "docker exec -i supabase_db_conexao-brl psql -U postgres -v ON_ERROR_STOP=1 -1 -q < supabase/seeds/demo.sql",
+    "db:espelhar": "bash scripts/espelhar-prod.sh",
+    "deploy:supabase": "bash scripts/deploy-supabase.sh",
+    "paridade": "node scripts/paridade.mjs",
+    "lint": "npm --prefix frontend run lint",
+    "test": "npm --prefix frontend run test",
+    "test:watch": "npm --prefix frontend run test:watch",
+    "test:coverage": "npm --prefix frontend run test:coverage",
+    "install:all": "npm --prefix frontend install && npm --prefix backend install",
+    "typecheck": "npm --prefix frontend run typecheck && npm --prefix backend run build",
+    "build": "npm run typecheck && npm --prefix frontend run build"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "supabase": "^2.109.1"
+  }
+}
